@@ -178,7 +178,7 @@ export default function SubmitPage() {
                             </FormControl>
                             <FormDescription className="text-xs flex items-center gap-1">
                                 <MapPin className="w-3 h-3" />
-                                Powered by Google Maps. Enter manually if not found.
+                                Powered by Mapbox. Enter manually if not found.
                             </FormDescription>
                             <FormMessage />
                             </FormItem>

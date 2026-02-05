@@ -1,14 +1,8 @@
 "use client";
 
-import React from "react";
-import usePlacesAutocomplete, {
-  getGeocode,
-  getLatLng,
-} from "use-places-autocomplete";
-import { useJsApiLoader } from "@react-google-maps/api";
+import React, { useState, useEffect } from "react";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -20,7 +14,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
-import { ChevronsUpDown, MapPin } from "lucide-react";
+import { ChevronsUpDown, MapPin, Loader2 } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 
 interface AddressAutocompleteProps {
@@ -29,39 +23,22 @@ interface AddressAutocompleteProps {
   disabled?: boolean;
 }
 
-const LIBRARIES: ("places")[] = ["places"];
+interface MapboxFeature {
+  id: string;
+  place_name: string;
+  center: [number, number];
+}
 
 export default function AddressAutocomplete({
   value,
   onChange,
   disabled,
 }: AddressAutocompleteProps) {
-  // 1. Check if API Key is present
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-  const hasApiKey = !!apiKey;
-
-  // Debug logging
-  React.useEffect(() => {
-    console.log("API Key present:", hasApiKey);
-    if (!hasApiKey) console.warn("Google Maps API Key is missing");
-  }, [hasApiKey]);
-
-  // 2. Load Google Script
-  const { isLoaded, loadError } = useJsApiLoader({
-    id: "google-map-script",
-    googleMapsApiKey: apiKey || "",
-    libraries: LIBRARIES,
-  });
-
-  React.useEffect(() => {
-      console.log("Google Maps Script Loaded:", isLoaded);
-      if (loadError) console.error("Google Maps Load Error:", loadError);
-  }, [isLoaded, loadError]);
-
-  // Fallback to simple textarea if no key or script failed to load
-  if (!hasApiKey || loadError) {
-    if (loadError) console.warn("Google Maps API failed to load:", loadError);
-    
+  // Use Mapbox Token from env
+  const mapboxToken = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
+  
+  // Fallback to simple textarea if no Mapbox token
+  if (!mapboxToken) {
     return (
       <Textarea
         placeholder="Street address or nearest landmark..."
@@ -73,78 +50,70 @@ export default function AddressAutocomplete({
     );
   }
 
-  if (!isLoaded) {
-    return (
-        <div className="space-y-2">
-            <div className="h-10 w-full bg-gray-100 animate-pulse rounded-md" />
-            <p className="text-xs text-gray-400">Loading maps...</p>
-        </div>
-    );
-  }
-
-  return <PlacesAutocomplete value={value} onChange={onChange} disabled={disabled} />;
+  return <MapboxAutocomplete value={value} onChange={onChange} disabled={disabled} token={mapboxToken} />;
 }
 
-function PlacesAutocomplete({
+function MapboxAutocomplete({
   value,
   onChange,
   disabled,
-}: AddressAutocompleteProps) {
-  const [open, setOpen] = React.useState(false);
+  token
+}: AddressAutocompleteProps & { token: string }) {
+  const [open, setOpen] = useState(false);
+  const [inputValue, setInputValue] = useState(value);
+  const [suggestions, setSuggestions] = useState<MapboxFeature[]>([]);
+  const [loading, setLoading] = useState(false);
 
-  const {
-    ready,
-    value: inputValue,
-    setValue: setInputValue,
-    suggestions: { status, data },
-    clearSuggestions,
-    init,
-  } = usePlacesAutocomplete({
-    initOnMount: false,
-    requestOptions: {
-      componentRestrictions: { country: "ng" }, // Restrict to Nigeria
-    },
-    defaultValue: value,
-    debounce: 300,
-  });
-
-  // Initialize places service when script is loaded
-  React.useEffect(() => {
-    if (window.google && window.google.maps && window.google.maps.places) {
-        init();
-    }
-  }, [init]);
-
-  // Debug suggestions
-  React.useEffect(() => {
-      console.log("Places Autocomplete Status:", status);
-      console.log("Suggestions Data:", data);
-  }, [status, data]);
-
-  // Sync external value changes to internal state
-  React.useEffect(() => {
+  // Sync external value
+  useEffect(() => {
     if (value !== inputValue) {
-        // Only update if significantly different to avoid loops, 
-        // but typically we trust parent value.
-        // setInputValue(value, false); 
+      // setInputValue(value); 
     }
   }, [value]);
 
-  const handleSelect = async (address: string) => {
-    setInputValue(address, false);
-    clearSuggestions();
+  // Debounced Search
+  useEffect(() => {
+    const timer = setTimeout(async () => {
+      if (!inputValue || inputValue.length < 3) {
+        setSuggestions([]);
+        return;
+      }
+
+      // Don't search if the input matches the selected value (avoid re-searching selected item)
+      if (inputValue === value) return;
+
+      setLoading(true);
+      try {
+        const endpoint = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(inputValue)}.json`;
+        const params = new URLSearchParams({
+          access_token: token,
+          country: 'ng', // Limit to Nigeria
+          types: 'address,poi,neighborhood,locality',
+          limit: '5',
+          autocomplete: 'true'
+        });
+
+        const res = await fetch(`${endpoint}?${params}`);
+        const data = await res.json();
+        
+        if (data.features) {
+          setSuggestions(data.features);
+        }
+      } catch (error) {
+        console.error("Mapbox Geocoding Error:", error);
+      } finally {
+        setLoading(false);
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [inputValue, token, value]);
+
+  const handleSelect = (address: string) => {
+    setInputValue(address);
     onChange(address);
     setOpen(false);
-    
-    // Optional: We could get coordinates here if needed
-    // const results = await getGeocode({ address });
-    // const { lat, lng } = await getLatLng(results[0]);
   };
-
-  const handleManualInput = (val: string) => {
-      setInputValue(val);
-      onChange(val);
-  }
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -159,7 +128,7 @@ function PlacesAutocomplete({
           {value ? (
              <span className="truncate block max-w-[90%]">{value}</span>
           ) : (
-            <span className="text-muted-foreground">Search for an address...</span>
+            <span className="text-muted-foreground">Search address (Mapbox powered)...</span>
           )}
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
@@ -167,20 +136,24 @@ function PlacesAutocomplete({
       <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
         <Command shouldFilter={false}>
           <CommandInput 
-            placeholder="Search google maps..." 
+            placeholder="Type address..." 
             value={inputValue}
-            onValueChange={handleManualInput} 
+            onValueChange={setInputValue} 
           />
           <CommandList>
-            {/* Show manual entry option if typing */}
-            {inputValue && (
+            {/* Loading State */}
+            {loading && (
+                <div className="flex items-center justify-center p-4 text-sm text-gray-500">
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Searching...
+                </div>
+            )}
+
+            {/* Manual Entry Option */}
+            {!loading && inputValue && (
                 <CommandGroup heading="Manual Entry">
                     <CommandItem
                         value={inputValue}
-                        onSelect={() => {
-                            onChange(inputValue);
-                            setOpen(false);
-                        }}
+                        onSelect={() => handleSelect(inputValue)}
                     >
                         <MapPin className="mr-2 h-4 w-4 text-gray-400" />
                         Use &quot;{inputValue}&quot;
@@ -188,17 +161,17 @@ function PlacesAutocomplete({
                 </CommandGroup>
             )}
 
-            {/* Google Suggestions */}
-            {status === "OK" && (
+            {/* Suggestions */}
+            {!loading && suggestions.length > 0 && (
                 <CommandGroup heading="Suggestions">
-                    {data.map(({ place_id, description }) => (
+                    {suggestions.map((feature) => (
                         <CommandItem
-                            key={place_id}
-                            value={description}
-                            onSelect={handleSelect}
+                            key={feature.id}
+                            value={feature.place_name}
+                            onSelect={() => handleSelect(feature.place_name)}
                         >
-                            <MapPin className="mr-2 h-4 w-4 text-blue-500" />
-                            {description}
+                            <MapPin className="mr-2 h-4 w-4 text-blue-500 shrink-0" />
+                            <span className="truncate">{feature.place_name}</span>
                         </CommandItem>
                     ))}
                 </CommandGroup>
